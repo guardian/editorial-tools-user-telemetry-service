@@ -422,6 +422,45 @@ describe("Event API lambda", () => {
           { ...validEvent, tags: { email: "user@guardian.com", submittedBy: hmacServiceSubmitter } },
         ]);
       });
+
+      it("should record the service name when it is covered by the HMAC signature", async () => {
+        const res = await chai
+          .request(testApp)
+          .post("/event")
+          .set("X-Gu-Tools-HMAC-Token", "HMAC TidBFHaWiGkh/9pRDwEtUKQgPAL8Oz5f8xgyTH4ziv8=")
+          .set("X-Gu-Tools-HMAC-Date", constantDate)
+          .set("X-Gu-Tools-Service-Name", "composer")
+          .send([validEvent]);
+
+        expect(res.status).toBe(201);
+        expect(writtenEvents()).toEqual([{ ...validEvent, tags: { submittedBy: "service:composer" } }]);
+      });
+
+      it("should not trust a service name that is not covered by the HMAC signature", async () => {
+        const res = await chai
+          .request(testApp)
+          .post("/event")
+          .set("X-Gu-Tools-HMAC-Token", "HMAC jKYKl/BNhd/l1Erpps6kL7kQIq3mGgztNQhbHaq0XP8=")
+          .set("X-Gu-Tools-HMAC-Date", constantDate)
+          .set("X-Gu-Tools-Service-Name", "composer")
+          .send([validEvent]);
+
+        expect(res.status).toBe(201);
+        expect(writtenEvents()).toEqual([{ ...validEvent, tags: { submittedBy: hmacServiceSubmitter } }]);
+      });
+
+      it("should reject a malformed service name", async () => {
+        const res = await chai
+          .request(testApp)
+          .post("/event")
+          .set("X-Gu-Tools-HMAC-Token", "HMAC jKYKl/BNhd/l1Erpps6kL7kQIq3mGgztNQhbHaq0XP8=")
+          .set("X-Gu-Tools-HMAC-Date", constantDate)
+          .set("X-Gu-Tools-Service-Name", "not a valid/name")
+          .send([validEvent]);
+
+        expect(res.status).toBe(400);
+        expect(putObject).not.toHaveBeenCalled();
+      });
     });
   });
 

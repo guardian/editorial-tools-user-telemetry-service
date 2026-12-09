@@ -69,7 +69,9 @@ await telemetryService.flushEvents();
 - an event larger than 100KB when serialised as JSON
 
 The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
-authenticated with a pan-domain cookie, or `hmac-authenticated-service` for HMAC requests. For cookie
+authenticated with a pan-domain cookie. For HMAC requests it is `service:<name>` when the client sends an
+`X-Gu-Tools-Service-Name` header that is covered by the HMAC signature (see the client's `hmacAuthentication`
+`serviceName` option), or `hmac-authenticated-service` for legacy signatures without a service name. For cookie
 requests, `tags.email` is always set to the verified email (whether or not it was supplied), and any other
 identity-like tags (keys such as `Email`, `userEmail`, `user_email` or `submitted-by`, compared
 case-insensitively and ignoring non-letters) are removed. This applies to every event type, including

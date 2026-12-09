@@ -28,7 +28,8 @@ export const attributeEventToCaller = (caller: AuthenticatedCaller) => (event: I
     );
     return { ...event, tags: { ...tags, email: caller.email, submittedBy: caller.email } };
   }
-  return { ...event, tags: { ...event.tags, submittedBy: hmacServiceSubmitter } };
+  const submittedBy = caller.serviceName ? `service:${caller.serviceName}` : hmacServiceSubmitter;
+  return { ...event, tags: { ...event.tags, submittedBy } };
 };
 
 export const createApp = (initConfig: AppConfig): express.Application => {

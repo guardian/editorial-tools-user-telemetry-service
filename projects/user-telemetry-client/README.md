@@ -71,6 +71,18 @@ can only be used in a Node environment.
 To avoid issues with attempt to import a Node only module, the middleware is made available specifically
 on `@guardian/user-telemetry-client/authentication/node`.
 
+### Identifying the calling service
+
+Pass a service name to identify your service as the submitter of its events:
+
+```TypeScript
+hmacAuthentication(hmacSecretKey, "my-service-name");
+```
+
+The name (letters, digits, `.`, `_` and `-`, at most 64 characters) is sent in the `X-Gu-Tools-Service-Name` header
+and included in the HMAC signature (`date\npath\nserviceName`). The service then records events as submitted by
+`service:my-service-name`. Requests signed without a service name are still accepted.
+
 ## Custom
 
 It is possible to provide your own middleware for any custom requirements.
