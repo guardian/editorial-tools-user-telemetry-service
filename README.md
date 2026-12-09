@@ -68,6 +68,10 @@ await telemetryService.flushEvents();
 - an event with more than 50 tags
 - an event larger than 100KB when serialised as JSON
 
+The API is also throttled at the API Gateway stage (100 requests/second with bursts of 200 in PROD) and
+returns `429` when the limit is exceeded. Each request logs a structured `event-api-request` line with its
+event count, partition count and number of S3 writes.
+
 The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
 authenticated with a pan-domain cookie. For HMAC requests it is `service:<name>` when the client sends an
 `X-Gu-Tools-Service-Name` header that is covered by the HMAC signature (see the client's `hmacAuthentication`

@@ -12,6 +12,11 @@ import {
 } from 'aws-cdk-lib/aws-apigateway';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
 import {
+	Alarm,
+	ComparisonOperator,
+	TreatMissingData,
+} from 'aws-cdk-lib/aws-cloudwatch';
+import {
 	ArnPrincipal,
 	Effect,
 	PolicyDocument,
@@ -181,6 +186,38 @@ export class TelemetryStack extends GuStack {
 
 		const telemetryAPIFunction = createTelemetryAPIFunction();
 
+		new Alarm(this, 'EventApiLambdaThrottlesAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} is being throttled, so telemetry from some tools is being rejected`,
+			metric: telemetryAPIFunction.metricThrottles({
+				period: Duration.minutes(5),
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventApiLambdaErrorsAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} is failing requests`,
+			metric: telemetryAPIFunction.metricErrors({
+				period: Duration.minutes(5),
+			}),
+			threshold: 5,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventApiLambdaDurationAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} p99 duration is close to its timeout`,
+			metric: telemetryAPIFunction.metricDuration({
+				period: Duration.minutes(5),
+				statistic: 'p99',
+			}),
+			threshold: Duration.seconds(8).toMilliseconds(),
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+
 		const s3PutTelemetryBackendPolicyStatement = new PolicyStatement({
 			effect: Effect.ALLOW,
 			actions: ['s3:PutObject'],
@@ -281,6 +318,12 @@ export class TelemetryStack extends GuStack {
 			}),
 			defaultMethodOptions: {
 				apiKeyRequired: false,
+			},
+			// Stage-wide throttling, so a single caller cannot exhaust the API lambda's reserved
+			// concurrency (25 in PROD) shared by every tool. Tune using the API's Count metric.
+			deployOptions: {
+				throttlingRateLimit: this.stage === 'PROD' ? 100 : 20,
+				throttlingBurstLimit: this.stage === 'PROD' ? 200 : 40,
 			},
 		});
 

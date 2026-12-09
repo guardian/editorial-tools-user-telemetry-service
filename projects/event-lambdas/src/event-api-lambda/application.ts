@@ -90,6 +90,13 @@ export const createApp = (initConfig: AppConfig): express.Application => {
           const attributedEvents = maybeEventData.value.map(attributeEventToCaller(caller));
 
           const fileKey = await putEventsIntoS3Bucket(attributedEvents);
+          console.log(JSON.stringify({
+            kind: "event-api-request",
+            callerKind: caller.kind,
+            eventCount: attributedEvents.length,
+            partitionCount: fileKey.length,
+            s3Writes: fileKey.length,
+          }));
           console.log(
             `Added ${maybeEventData.value.length} telemetry event(s) to S3 at key ${fileKey}`
           );
