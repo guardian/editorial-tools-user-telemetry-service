@@ -289,7 +289,13 @@ export const putEventsToKinesisStream = async (
 
     if (sizeInBytes > oneMegabyteInBytes) {
       // Kinesis would reject the whole request, so skip it rather than block the remaining events.
-      console.error(`Skipping event ${event.id} as it is ${sizeInBytes} bytes, which exceeds the Kinesis record limit of ${oneMegabyteInBytes} bytes`);
+      // The event remains in its S3 file. This line is matched by a CloudWatch metric filter and alarm.
+      console.error(JSON.stringify({
+        kind: "kinesis-record-skipped",
+        id: event.id,
+        bytes: sizeInBytes,
+        limitBytes: oneMegabyteInBytes,
+      }));
       continue;
     }
 

@@ -43,4 +43,13 @@ describe('The telemetry stack', () => {
 			},
 		});
 	});
+
+	it('counts events skipped because they are too large for Kinesis', () => {
+		template.hasResourceProperties('AWS::Logs::MetricFilter', {
+			FilterPattern: '"kinesis-record-skipped"',
+			MetricTransformations: [
+				Match.objectLike({ MetricName: 'KinesisRecordsSkipped' }),
+			],
+		});
+	});
 });

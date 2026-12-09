@@ -32,6 +32,7 @@ import {
 	Runtime,
 } from 'aws-cdk-lib/aws-lambda';
 import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
+import { FilterPattern, LogGroup, MetricFilter } from 'aws-cdk-lib/aws-logs';
 import { Bucket, EventType } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
@@ -484,15 +485,64 @@ export class TelemetryStack extends GuStack {
 			}),
 		);
 
-		new StateMachine(this, 'ReDriveFromS3StepFunction', {
-			stateMachineName: `${this.stack}-${this.stage}-${appName}-redrive-from-s3-step-function`,
-			definitionBody: DefinitionBody.fromChainable(
-				lambdaInvokeStep.next(
-					new Choice(this, 'ReDriveFromS3StepFunctionIsDoneChoice')
-						.when(Condition.isNotNull('$.Payload'), lambdaInvokeStep)
-						.otherwise(new Pass(this, 'ReDriveFromS3StepFunctionIsDone')),
+		const reDriveStateMachine = new StateMachine(
+			this,
+			'ReDriveFromS3StepFunction',
+			{
+				stateMachineName: `${this.stack}-${this.stage}-${appName}-redrive-from-s3-step-function`,
+				definitionBody: DefinitionBody.fromChainable(
+					lambdaInvokeStep.next(
+						new Choice(this, 'ReDriveFromS3StepFunctionIsDoneChoice')
+							.when(Condition.isNotNull('$.Payload'), lambdaInvokeStep)
+							.otherwise(new Pass(this, 'ReDriveFromS3StepFunctionIsDone')),
+					),
 				),
-			),
+			},
+		);
+
+		new Alarm(this, 'ReDriveFromS3StepFunctionFailedAlarm', {
+			alarmDescription:
+				'A re-drive from S3 failed; check the re-drive lambda logs and restart from the last logged marker',
+			metric: reDriveStateMachine.metricFailed({
+				period: Duration.minutes(5),
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+
+		/**
+		 * Events too large for Kinesis are skipped (they remain in their S3 file) and logged
+		 * with kind "kinesis-record-skipped". Count and alarm on them so they are not silently lost.
+		 */
+		const skippedKinesisRecordsMetricFilter = new MetricFilter(
+			this,
+			'EventS3LambdaSkippedKinesisRecordsMetricFilter',
+			{
+				logGroup: LogGroup.fromLogGroupName(
+					this,
+					'EventS3LambdaLogGroup',
+					`/aws/lambda/${telemetryS3Function.functionName}`,
+				),
+				filterPattern: FilterPattern.literal('"kinesis-record-skipped"'),
+				metricNamespace: `${appName}-${this.stage}`,
+				metricName: 'KinesisRecordsSkipped',
+				metricValue: '1',
+				defaultValue: 0,
+			},
+		);
+		new Alarm(this, 'EventS3LambdaSkippedKinesisRecordsAlarm', {
+			alarmDescription:
+				'Telemetry events too large for Kinesis were skipped and will not reach ELK; they remain in S3 (search the S3 event lambda logs for "kinesis-record-skipped")',
+			metric: skippedKinesisRecordsMetricFilter.metric({
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
 		});
 
 		/**

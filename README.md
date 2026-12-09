@@ -158,3 +158,8 @@ the affected keys), then delete the messages from the queue.
 
 Each event is sent to Kinesis with a deterministic `id`, but retries re-send a whole file, so events that were
 already written may be duplicated unless the ELK pipeline uses `id` as the document ID.
+
+Events larger than the 1MiB Kinesis record limit are skipped rather than blocking the rest of their file. Each one
+is logged as a JSON line with `"kind":"kinesis-record-skipped"` and its `id`, and counted by the
+`EventS3LambdaSkippedKinesisRecordsAlarm` alarm (the re-drive lambda logs the same line). The skipped events remain
+in their original S3 file.

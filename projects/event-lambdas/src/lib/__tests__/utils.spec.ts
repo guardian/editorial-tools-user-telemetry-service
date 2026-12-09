@@ -289,6 +289,7 @@ describe("utils", () => {
     });
 
     it("skips records over the Kinesis size limit and forwards the rest", async () => {
+      const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
       const putRecords = jest
         .spyOn(kinesis, "putRecords")
         .mockImplementation(async () => ({ Records: [{ SequenceNumber: "1" }] }) as any);
@@ -300,6 +301,13 @@ describe("utils", () => {
 
       expect(putRecords).toHaveBeenCalledTimes(1);
       expect(idsIn(putRecords.mock.calls[0][0])).toEqual(["ok"]);
+      expect(consoleError).toHaveBeenCalledTimes(1);
+      expect(JSON.parse(consoleError.mock.calls[0][0])).toEqual({
+        kind: "kinesis-record-skipped",
+        id: "too-big",
+        bytes: expect.any(Number),
+        limitBytes: 1024 * 1024,
+      });
     });
   });
 });

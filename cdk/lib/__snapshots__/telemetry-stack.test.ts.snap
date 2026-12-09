@@ -1142,6 +1142,63 @@ def sort_filter_rules(json_obj):
       },
       "Type": "AWS::IAM::Policy",
     },
+    "EventS3LambdaSkippedKinesisRecordsAlarmF93339D9": {
+      "Properties": {
+        "AlarmDescription": "Telemetry events too large for Kinesis were skipped and will not reach ELK; they remain in S3 (search the S3 event lambda logs for "kinesis-record-skipped")",
+        "ComparisonOperator": "GreaterThanThreshold",
+        "EvaluationPeriods": 1,
+        "MetricName": "KinesisRecordsSkipped",
+        "Namespace": "user-telemetry-CODE",
+        "Period": 300,
+        "Statistic": "Sum",
+        "Tags": [
+          {
+            "Key": "gu:cdk:version",
+            "Value": "TEST",
+          },
+          {
+            "Key": "gu:repo",
+            "Value": "guardian/editorial-tools-user-telemetry-service",
+          },
+          {
+            "Key": "Stack",
+            "Value": "flexible",
+          },
+          {
+            "Key": "Stage",
+            "Value": "CODE",
+          },
+        ],
+        "Threshold": 0,
+        "TreatMissingData": "notBreaching",
+      },
+      "Type": "AWS::CloudWatch::Alarm",
+    },
+    "EventS3LambdaSkippedKinesisRecordsMetricFilter27FA725B": {
+      "Properties": {
+        "FilterPattern": ""kinesis-record-skipped"",
+        "LogGroupName": {
+          "Fn::Join": [
+            "",
+            [
+              "/aws/lambda/",
+              {
+                "Ref": "EventS3LambdaA2D7D547",
+              },
+            ],
+          ],
+        },
+        "MetricTransformations": [
+          {
+            "DefaultValue": 0,
+            "MetricName": "KinesisRecordsSkipped",
+            "MetricNamespace": "user-telemetry-CODE",
+            "MetricValue": "1",
+          },
+        ],
+      },
+      "Type": "AWS::Logs::MetricFilter",
+    },
     "KinesisPutRecordsFailedRecordsAlarmDDAF0CD6": {
       "Properties": {
         "AlarmDescription": "Records are failing to be written to the telemetry Kinesis stream",
@@ -1627,6 +1684,46 @@ def sort_filter_rules(json_obj):
       },
       "Type": "AWS::StepFunctions::StateMachine",
       "UpdateReplacePolicy": "Delete",
+    },
+    "ReDriveFromS3StepFunctionFailedAlarm4D7209F1": {
+      "Properties": {
+        "AlarmDescription": "A re-drive from S3 failed; check the re-drive lambda logs and restart from the last logged marker",
+        "ComparisonOperator": "GreaterThanThreshold",
+        "Dimensions": [
+          {
+            "Name": "StateMachineArn",
+            "Value": {
+              "Ref": "ReDriveFromS3StepFunctionA89D6BF5",
+            },
+          },
+        ],
+        "EvaluationPeriods": 1,
+        "MetricName": "ExecutionsFailed",
+        "Namespace": "AWS/States",
+        "Period": 300,
+        "Statistic": "Sum",
+        "Tags": [
+          {
+            "Key": "gu:cdk:version",
+            "Value": "TEST",
+          },
+          {
+            "Key": "gu:repo",
+            "Value": "guardian/editorial-tools-user-telemetry-service",
+          },
+          {
+            "Key": "Stack",
+            "Value": "flexible",
+          },
+          {
+            "Key": "Stage",
+            "Value": "CODE",
+          },
+        ],
+        "Threshold": 0,
+        "TreatMissingData": "notBreaching",
+      },
+      "Type": "AWS::CloudWatch::Alarm",
     },
     "ReDriveFromS3StepFunctionRole110639E1": {
       "Properties": {
