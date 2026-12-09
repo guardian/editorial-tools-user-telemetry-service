@@ -229,12 +229,6 @@ describe("utils", () => {
       const batch = [{ ...event, tags: { big: "x".repeat(eventApiLimits.maxEventSizeInBytes) } }];
       expect(validateEventApiLimits(batch)).toEqual([expect.stringContaining("bytes")]);
     });
-
-    it("rejects reserved event types", () => {
-      expect(validateEventApiLimits([{ ...event, type: "GUARDIAN_TOOL_ACCESSED" }])).toEqual([
-        expect.stringContaining("reserved"),
-      ]);
-    });
   });
 
   describe("mapWithConcurrency", () => {

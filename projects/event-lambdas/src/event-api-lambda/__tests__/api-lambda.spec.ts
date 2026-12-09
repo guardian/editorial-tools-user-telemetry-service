@@ -364,17 +364,6 @@ describe("Event API lambda", () => {
         expect(putObject).not.toHaveBeenCalled();
       });
 
-      it("should reject GUARDIAN_TOOL_ACCESSED events", async () => {
-        const res = await chai
-          .request(testApp)
-          .post("/event")
-          .set("Cookie", "some_value")
-          .send([{ ...validEvent, type: "GUARDIAN_TOOL_ACCESSED" }]);
-
-        expect(res.status).toBe(400);
-        expect(putObject).not.toHaveBeenCalled();
-      });
-
       it("should attribute cookie-authenticated events to the verified user, overriding a forged email", async () => {
         const res = await chai
           .request(testApp)

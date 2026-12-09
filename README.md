@@ -67,7 +67,6 @@ await telemetryService.flushEvents();
 - an `app`, `stage` or `type` longer than 256 characters
 - an event with more than 50 tags
 - an event larger than 100KB when serialised as JSON
-- an event with the `GUARDIAN_TOOL_ACCESSED` type (use the tracking pixel instead)
 
 The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
 authenticated with a pan-domain cookie, or `hmac-authenticated-service` for HMAC requests. For cookie

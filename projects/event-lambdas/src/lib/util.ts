@@ -53,8 +53,6 @@ export const eventApiLimits = {
   maxEventSizeInBytes: 100 * 1024,
 };
 
-export const reservedEventTypes = ["GUARDIAN_TOOL_ACCESSED"];
-
 /**
  * Limits applied to events submitted via the API. These are deliberately kept separate from the
  * JSON schema, which is also used to read previously stored events from S3.
@@ -78,9 +76,6 @@ export const validateEventApiLimits = (events: IUserTelemetryEvent[]): string[] 
         errors.push(`[${index}].${field} must be at most ${eventApiLimits.maxIdentifierLength} characters`);
       }
     });
-    if (reservedEventTypes.includes(event.type)) {
-      errors.push(`[${index}].type '${event.type}' is reserved and cannot be submitted to this endpoint`);
-    }
     if (event.tags && Object.keys(event.tags).length > eventApiLimits.maxTagsPerEvent) {
       errors.push(`[${index}].tags may contain at most ${eventApiLimits.maxTagsPerEvent} entries`);
     }
