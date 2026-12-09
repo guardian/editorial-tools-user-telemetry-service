@@ -54,12 +54,12 @@ export const parseEventJson = (
   if (!isUserTelemetryEventArray(maybeEventJson)) {
     return left([
       {
-        instancePath: "",
-        schemaPath: "",
+        dataPath: "",
+        schemaPath: "#/type",
         keyword: "type",
         params: { type: "array" },
         message: "Body must be an array of telemetry events",
-      } as Ajv.ErrorObject,
+      },
     ]);
   }
   return right(maybeEventJson);
