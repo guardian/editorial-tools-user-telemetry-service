@@ -32,4 +32,15 @@ describe('The telemetry stack', () => {
 			]),
 		});
 	});
+
+	it('sends failed S3 lambda invocations to a failure queue', () => {
+		template.hasResourceProperties('AWS::Lambda::EventInvokeConfig', {
+			MaximumRetryAttempts: 2,
+			DestinationConfig: {
+				OnFailure: {
+					Destination: Match.anyValue(),
+				},
+			},
+		});
+	});
 });

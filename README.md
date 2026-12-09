@@ -146,3 +146,15 @@ Done!
 **You will have 5 days to update machine clients** that use this key, contact
 the [Editorial Systems Development (ESD)](https://github.com/orgs/guardian/teams/esd) team before doing this so that the
 can ensure they new key is rolled out.
+
+### Events that failed to reach Kinesis
+
+If the S3 event lambda (`event-s3-lambda-<STAGE>`) still fails after Lambda's asynchronous retries, the S3
+notification is sent to the `event-s3-lambda-failures-<STAGE>` SQS queue (kept for 14 days) and the
+`EventS3LambdaFailureQueueAlarm` alarm fires. The events themselves remain in the telemetry bucket. To re-process
+them, take the S3 object keys from the queued messages and re-drive them (for example by re-invoking the S3 event
+lambda with the original notification, or by running the re-drive step function starting from a marker just before
+the affected keys), then delete the messages from the queue.
+
+Each event is sent to Kinesis with a deterministic `id`, but retries re-send a whole file, so events that were
+already written may be duplicated unless the ELK pipeline uses `id` as the document ID.

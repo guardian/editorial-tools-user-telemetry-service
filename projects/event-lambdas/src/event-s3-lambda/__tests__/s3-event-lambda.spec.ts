@@ -1,3 +1,4 @@
+import { S3Event } from "aws-lambda";
 import { handler } from "../index";
 import {
   getApiGatewayEventForPutEvent,
@@ -5,7 +6,7 @@ import {
   eventsAfterKinesisTransforms,
 } from "../../__tests__/fixtures";
 
-import { s3 } from "../../lib/aws";
+import { s3, kinesis } from "../../lib/aws";
 import { telemetryBucketName } from "../../lib/constants";
 import { createErrorResponse } from "../../lib/response";
 import {
@@ -87,5 +88,51 @@ describe("s3 event handler", () => {
     );
 
     expect(dataFromStream).toEqual(eventsAfterKinesisTransforms);
+  });
+
+  describe("without AWS", () => {
+    let putRecords: jest.SpyInstance;
+    beforeEach(() => {
+      jest.spyOn(s3, "getObject").mockImplementation(async () => ({
+        Body: { transformToString: async () => eventsAsNDJSON },
+      }) as any);
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    const eventForKeys = (...keys: string[]): S3Event => {
+      const template = getApiGatewayEventForPutEvent(telemetryBucketName, "unused").Records[0];
+      return {
+        Records: keys.map((key) => ({ ...template, s3: { ...template.s3, object: { ...template.s3.object, key } } })),
+      };
+    };
+
+    it("should return 201 when every record is written to Kinesis", async () => {
+      putRecords = jest.spyOn(kinesis, "putRecords").mockImplementation(async () => ({ Records: [{}, {}] }) as any);
+
+      const lambdaResponse = await handler(eventForKeys("example-key"));
+
+      expect(lambdaResponse.statusCode).toBe(201);
+      expect(putRecords).toHaveBeenCalledTimes(1);
+    });
+
+    it("should reject when Kinesis keeps failing records, so the invocation is retried", async () => {
+      putRecords = jest
+        .spyOn(kinesis, "putRecords")
+        .mockImplementation(async () => ({ Records: [{ ErrorCode: "ProvisionedThroughputExceededException" }, {}] }) as any);
+
+      await expect(handler(eventForKeys("example-key"))).rejects.toThrow("Failed to write");
+    });
+
+    it("should process every record in a batched notification", async () => {
+      putRecords = jest.spyOn(kinesis, "putRecords").mockImplementation(async () => ({ Records: [{}, {}] }) as any);
+
+      const lambdaResponse = await handler(eventForKeys("first-key", "second-key"));
+
+      expect(lambdaResponse.statusCode).toBe(201);
+      expect(lambdaResponse.body).toContain("Written 4 events");
+      expect(s3.getObject).toHaveBeenCalledWith(expect.objectContaining({ Key: "first-key" }));
+      expect(s3.getObject).toHaveBeenCalledWith(expect.objectContaining({ Key: "second-key" }));
+      expect(putRecords).toHaveBeenCalledTimes(2);
+    });
   });
 });

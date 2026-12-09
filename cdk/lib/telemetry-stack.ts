@@ -31,9 +31,11 @@ import {
 	LoggingFormat,
 	Runtime,
 } from 'aws-cdk-lib/aws-lambda';
+import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
 import { Bucket, EventType } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
+import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs';
 import {
 	Choice,
 	Condition,
@@ -280,6 +282,82 @@ export class TelemetryStack extends GuStack {
 		};
 
 		const telemetryS3Function = createTelemetryS3Function();
+
+		// Notifications that still fail after Lambda's async retries are kept here rather than dropped.
+		// To re-process, re-drive the S3 keys in the messages (e.g. via the re-drive step function).
+		const telemetryS3FunctionFailureQueue = new Queue(
+			this,
+			'EventS3LambdaFailureQueue',
+			{
+				queueName: `event-s3-lambda-failures-${this.stage}`,
+				retentionPeriod: Duration.days(14),
+				encryption: QueueEncryption.SQS_MANAGED,
+				enforceSSL: true,
+			},
+		);
+		telemetryS3Function.configureAsyncInvoke({
+			onFailure: new SqsDestination(telemetryS3FunctionFailureQueue),
+			retryAttempts: 2,
+			maxEventAge: Duration.hours(6),
+		});
+
+		new Alarm(this, 'EventS3LambdaFailureQueueAlarm', {
+			alarmDescription:
+				'S3 notifications failed to be forwarded to Kinesis and are waiting in the failure queue',
+			metric:
+				telemetryS3FunctionFailureQueue.metricApproximateNumberOfMessagesVisible(
+					{ period: Duration.minutes(5) },
+				),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventS3LambdaErrorsAlarm', {
+			alarmDescription: `${telemetryS3Function.functionName} is failing to forward events to Kinesis`,
+			metric: telemetryS3Function.metricErrors({
+				period: Duration.minutes(5),
+			}),
+			threshold: 5,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventS3LambdaAsyncEventsDroppedAlarm', {
+			alarmDescription: `${telemetryS3Function.functionName} dropped S3 notifications`,
+			metric: telemetryS3Function.metric('AsyncEventsDropped', {
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'KinesisPutRecordsFailedRecordsAlarm', {
+			alarmDescription:
+				'Records are failing to be written to the telemetry Kinesis stream',
+			metric: kinesisStream.metric('PutRecords.FailedRecords', {
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'KinesisWriteThroughputExceededAlarm', {
+			alarmDescription:
+				'Writes to the telemetry Kinesis stream are being throttled',
+			metric: kinesisStream.metricWriteProvisionedThroughputExceeded({
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
 
 		const telemetryS3FunctionS3PolicyStatement = new PolicyStatement({
 			effect: Effect.ALLOW,
