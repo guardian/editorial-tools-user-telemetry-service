@@ -33,6 +33,16 @@ export const determineStageFromHostname = (hostname: string): string | undefined
   return undefined;
 };
 
+const isUserTelemetryEventArray = (value: unknown): value is IUserTelemetryEvent[] =>
+  Array.isArray(value) &&
+  value.every((event) =>
+    event !== null &&
+    typeof event === "object" &&
+    typeof (event as IUserTelemetryEvent).app === "string" &&
+    typeof (event as IUserTelemetryEvent).stage === "string" &&
+    typeof (event as IUserTelemetryEvent).type === "string"
+  );
+
 export const parseEventJson = (
   maybeEventJson: unknown
 ): Either<IUserTelemetryEvent[], Ajv.ErrorObject[]> => {
@@ -41,7 +51,18 @@ export const parseEventJson = (
     const error = validateEventApiInput.errors!;
     return left(error);
   }
-  return right(maybeEventJson as IUserTelemetryEvent[]);
+  if (!isUserTelemetryEventArray(maybeEventJson)) {
+    return left([
+      {
+        instancePath: "",
+        schemaPath: "",
+        keyword: "type",
+        params: { type: "array" },
+        message: "Body must be an array of telemetry events",
+      } as Ajv.ErrorObject,
+    ]);
+  }
+  return right(maybeEventJson);
 };
 
 export const eventApiLimits = {
