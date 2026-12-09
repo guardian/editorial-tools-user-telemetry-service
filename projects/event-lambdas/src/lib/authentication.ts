@@ -14,12 +14,16 @@ function getPandaCookie(req: Request): string {
       : req.headers["cookie"] || "";
 }
 
+export type AuthenticatedCaller =
+  | { kind: "user"; email: string }
+  | { kind: "service" };
+
 export async function authenticated(
   panda: Pick<PanDomainAuthentication,'verify'>,
   hmac: Pick<PandaHmacAuthentication,'verify'>,
   req: Request,
   res: Response,
-  handler: () => Promise<void>
+  handler: (caller: AuthenticatedCaller) => Promise<void>
 ): Promise<void> {
   if(
       req.headers["x-gu-tools-hmac-token"] !== undefined &&
@@ -31,7 +35,7 @@ export async function authenticated(
     const requestDate = req.headers["x-gu-tools-hmac-date"] as string;
 
     if(await hmac.verify(requestDate, req.path, requestToken)) {
-      return handler();
+      return handler({ kind: "service" });
     } else {
       const message =
           "Invalid HMAC authenticated request!";
@@ -52,7 +56,7 @@ export async function authenticated(
     return panda.verify(cookie).then((result: AuthenticationResult) => {
       if (result.success) {
         console.log('Authentication succeeded for ' + result.user.email);
-        return handler();
+        return handler({ kind: "user", email: result.user.email });
       } else {
         console.log('Authentication failed - reason: ' + result.reason);
         res.status(403).render('signin', {

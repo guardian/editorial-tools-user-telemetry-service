@@ -4,11 +4,16 @@ import {
   convertNDJSONToEvents,
   putEventsIntoS3Bucket,
   determineStageFromHostname,
+  eventApiLimits,
+  validateEventApiLimits,
+  mapWithConcurrency,
+  putEventsToKinesisStream,
 } from "../util";
 import { events, eventsAsNDJSON } from "../../__tests__/fixtures";
 import MockDate from "mockdate";
-import { s3 } from "../../lib/aws";
+import { s3, kinesis } from "../../lib/aws";
 import { telemetryBucketName } from "../../lib/constants";
+import { TextDecoder } from "util";
 
 jest.mock("uuid", () => ({
   v4: () => "mock-uuid",
@@ -188,6 +193,119 @@ describe("utils", () => {
 
     afterAll(() => {
       MockDate.reset();
+    });
+  });
+
+  describe("validateEventApiLimits", () => {
+    const event: IUserTelemetryEvent = {
+      app: "app-1",
+      stage: "PROD",
+      type: "USER_ACTION_1",
+      value: 1,
+      eventTime: "2020-09-03T07:51:27.669Z",
+    };
+
+    it("accepts a full batch of events from a single partition", () => {
+      const batch = Array.from({ length: eventApiLimits.maxEventsPerRequest }, () => event);
+      expect(validateEventApiLimits(batch)).toEqual([]);
+    });
+
+    it("rejects too many events", () => {
+      const batch = Array.from({ length: eventApiLimits.maxEventsPerRequest + 1 }, () => event);
+      expect(validateEventApiLimits(batch)).toHaveLength(1);
+    });
+
+    it("rejects too many distinct partitions", () => {
+      const batch = Array.from(
+        { length: eventApiLimits.maxDistinctPartitionsPerRequest + 1 },
+        (_, i) => ({ ...event, app: `app-${i}` })
+      );
+      expect(validateEventApiLimits(batch)).toEqual([
+        expect.stringContaining("distinct app/stage/type"),
+      ]);
+    });
+
+    it("rejects events that would be too large to forward", () => {
+      const batch = [{ ...event, tags: { big: "x".repeat(eventApiLimits.maxEventSizeInBytes) } }];
+      expect(validateEventApiLimits(batch)).toEqual([expect.stringContaining("bytes")]);
+    });
+
+    it("rejects reserved event types", () => {
+      expect(validateEventApiLimits([{ ...event, type: "GUARDIAN_TOOL_ACCESSED" }])).toEqual([
+        expect.stringContaining("reserved"),
+      ]);
+    });
+  });
+
+  describe("mapWithConcurrency", () => {
+    it("never runs more than the given number of tasks at once, and preserves order", async () => {
+      let running = 0;
+      let maxRunning = 0;
+      const results = await mapWithConcurrency(Array.from({ length: 25 }, (_, i) => i), 3, async (i) => {
+        running++;
+        maxRunning = Math.max(maxRunning, running);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        running--;
+        return i * 2;
+      });
+      expect(maxRunning).toBe(3);
+      expect(results).toEqual(Array.from({ length: 25 }, (_, i) => i * 2));
+    });
+  });
+
+  describe("putEventsToKinesisStream", () => {
+    const eventWithId = (id: string, tags?: IUserTelemetryEvent["tags"]) => ({
+      id,
+      app: "app-1",
+      stage: "PROD",
+      type: "USER_ACTION_1",
+      value: 1,
+      eventTime: "2020-09-03T07:51:27.669Z",
+      tags,
+    });
+    const idsIn = (input: any) =>
+      input.Records.map((r: any) => JSON.parse(new TextDecoder().decode(r.Data)).id);
+
+    afterEach(() => jest.restoreAllMocks());
+
+    it("retries only the records that failed", async () => {
+      const putRecords = jest
+        .spyOn(kinesis, "putRecords")
+        .mockImplementationOnce(async () => ({
+          Records: [{ SequenceNumber: "1" }, { ErrorCode: "ProvisionedThroughputExceededException" }, { SequenceNumber: "3" }],
+        }) as any)
+        .mockImplementationOnce(async () => ({ Records: [{ SequenceNumber: "4" }] }) as any);
+
+      await putEventsToKinesisStream([eventWithId("a"), eventWithId("b"), eventWithId("c")], { retryBaseDelayMillis: 0 });
+
+      expect(putRecords).toHaveBeenCalledTimes(2);
+      expect(idsIn(putRecords.mock.calls[0][0])).toEqual(["a", "b", "c"]);
+      expect(idsIn(putRecords.mock.calls[1][0])).toEqual(["b"]);
+    });
+
+    it("throws when records still fail after all attempts", async () => {
+      const putRecords = jest
+        .spyOn(kinesis, "putRecords")
+        .mockImplementation(async () => ({ Records: [{ ErrorCode: "InternalFailure" }] }) as any);
+
+      await expect(
+        putEventsToKinesisStream([eventWithId("a")], { maxAttempts: 3, retryBaseDelayMillis: 0 })
+      ).rejects.toThrow("after 3 attempts");
+      expect(putRecords).toHaveBeenCalledTimes(3);
+    });
+
+    it("skips records over the Kinesis size limit and forwards the rest", async () => {
+      const putRecords = jest
+        .spyOn(kinesis, "putRecords")
+        .mockImplementation(async () => ({ Records: [{ SequenceNumber: "1" }] }) as any);
+
+      await putEventsToKinesisStream([
+        eventWithId("too-big", { big: "x".repeat(1024 * 1024) }),
+        eventWithId("ok"),
+      ]);
+
+      expect(putRecords).toHaveBeenCalledTimes(1);
+      expect(idsIn(putRecords.mock.calls[0][0])).toEqual(["ok"]);
     });
   });
 });

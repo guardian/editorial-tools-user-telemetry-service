@@ -59,6 +59,20 @@ If events need to be sent synchronously, the `flushEvents` method can be used.
 await telemetryService.flushEvents();
 ```
 
+#### Limits and attribution
+
+`POST /event` rejects a request with a `400` if it contains:
+- more than 500 events
+- more than 50 distinct `app`/`stage`/`type` combinations
+- an `app`, `stage` or `type` longer than 256 characters
+- an event with more than 50 tags
+- an event larger than 100KB when serialised as JSON
+- an event with the `GUARDIAN_TOOL_ACCESSED` type (use the tracking pixel instead)
+
+The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
+authenticated with a pan-domain cookie, or `hmac-authenticated-service` for HMAC requests. For cookie
+requests, any `tags.email` is also overwritten with the verified email.
+
 ### Tracking Pixel
 
 Alternatively, basic visits to a page can be identified using the `/guardian-tool-accessed` endpoint. This can be requested

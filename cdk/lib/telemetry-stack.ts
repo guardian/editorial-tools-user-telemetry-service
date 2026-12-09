@@ -33,6 +33,8 @@ import {
 	Choice,
 	Condition,
 	DefinitionBody,
+	Errors,
+	Fail,
 	Pass,
 	StateMachine,
 } from 'aws-cdk-lib/aws-stepfunctions';
@@ -345,6 +347,20 @@ export class TelemetryStack extends GuStack {
 			{
 				lambdaFunction: reDriveFromS3Lambda,
 			},
+		);
+
+		lambdaInvokeStep.addRetry({
+			errors: [Errors.ALL],
+			interval: Duration.seconds(30),
+			maxAttempts: 2,
+			backoffRate: 2,
+		});
+		lambdaInvokeStep.addCatch(
+			new Fail(this, 'ReDriveFromS3StepFunctionFailed', {
+				error: 'ReDriveFromS3Failed',
+				cause:
+					'The re-drive lambda failed repeatedly; check its logs, then restart from the last logged marker',
+			}),
 		);
 
 		new StateMachine(this, 'ReDriveFromS3StepFunction', {

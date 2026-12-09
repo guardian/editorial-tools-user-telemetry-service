@@ -44,6 +44,80 @@ export const parseEventJson = (
   return right(maybeEventJson as IUserTelemetryEvent[]);
 };
 
+export const eventApiLimits = {
+  maxEventsPerRequest: 500,
+  maxDistinctPartitionsPerRequest: 50,
+  maxIdentifierLength: 256, // app, stage and type
+  maxTagsPerEvent: 50,
+  // Well below the 1 MiB Kinesis record limit, leaving room for fields added when forwarding.
+  maxEventSizeInBytes: 100 * 1024,
+};
+
+export const reservedEventTypes = ["GUARDIAN_TOOL_ACCESSED"];
+
+/**
+ * Limits applied to events submitted via the API. These are deliberately kept separate from the
+ * JSON schema, which is also used to read previously stored events from S3.
+ */
+export const validateEventApiLimits = (events: IUserTelemetryEvent[]): string[] => {
+  const errors: string[] = [];
+
+  if (events.length > eventApiLimits.maxEventsPerRequest) {
+    errors.push(`A request may contain at most ${eventApiLimits.maxEventsPerRequest} events`);
+    return errors;
+  }
+
+  const partitions = new Set(events.map(getEventPathPrefix));
+  if (partitions.size > eventApiLimits.maxDistinctPartitionsPerRequest) {
+    errors.push(`A request may contain at most ${eventApiLimits.maxDistinctPartitionsPerRequest} distinct app/stage/type combinations`);
+  }
+
+  events.forEach((event, index) => {
+    (["app", "stage", "type"] as const).forEach((field) => {
+      if (event[field].length > eventApiLimits.maxIdentifierLength) {
+        errors.push(`[${index}].${field} must be at most ${eventApiLimits.maxIdentifierLength} characters`);
+      }
+    });
+    if (reservedEventTypes.includes(event.type)) {
+      errors.push(`[${index}].type '${event.type}' is reserved and cannot be submitted to this endpoint`);
+    }
+    if (event.tags && Object.keys(event.tags).length > eventApiLimits.maxTagsPerEvent) {
+      errors.push(`[${index}].tags may contain at most ${eventApiLimits.maxTagsPerEvent} entries`);
+    }
+    if (Buffer.byteLength(JSON.stringify(event)) > eventApiLimits.maxEventSizeInBytes) {
+      errors.push(`[${index}] must be at most ${eventApiLimits.maxEventSizeInBytes} bytes when serialised`);
+    }
+  });
+
+  return errors;
+};
+
+const getEventPathPrefix = (event: IUserTelemetryEvent) =>
+  [
+    event.app || "UNDEFINED",
+    event.stage || "UNDEFINED",
+    event.type || "UNDEFINED",
+  ].join("/");
+
+export const mapWithConcurrency = async <T, R>(
+  items: T[],
+  concurrency: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> => {
+  const results: R[] = new Array(items.length);
+  let nextIndex = 0;
+  const worker = async () => {
+    while (nextIndex < items.length) {
+      const index = nextIndex++;
+      results[index] = await fn(items[index]);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  return results;
+};
+
+const maxConcurrentS3Writes = 10;
+
 /**
  * @return The key of the file that's been added.
  */
@@ -62,27 +136,18 @@ export const putEventsIntoS3Bucket = async (
   // This function is unlikely to receive batched records
   // from multiple sources at present, but account for this
   // now to prevent possible future issues.
-  const recordBatchesToWrite = events.reduce(
-    (
-      recordsByPrefix: Record<string, IUserTelemetryEvent[]>,
-      currentEvent: IUserTelemetryEvent
-    ) => {
-      const eventPathPrefix = [
-        currentEvent.app || "UNDEFINED",
-        currentEvent.stage || "UNDEFINED",
-        currentEvent.type || "UNDEFINED",
-      ].join("/");
+  const recordBatchesToWrite = new Map<string, IUserTelemetryEvent[]>();
+  for (const event of events) {
+    const eventPathPrefix = getEventPathPrefix(event);
+    const batch = recordBatchesToWrite.get(eventPathPrefix);
+    if (batch) {
+      batch.push(event);
+    } else {
+      recordBatchesToWrite.set(eventPathPrefix, [event]);
+    }
+  }
 
-      return eventPathPrefix in recordsByPrefix ? {...recordsByPrefix,
-        [eventPathPrefix]: recordsByPrefix[eventPathPrefix].concat([currentEvent])
-      } : {...recordsByPrefix,
-        [eventPathPrefix]: [currentEvent]
-      }
-    },
-    {} as Record<string, IUserTelemetryEvent[]>
-  );
-
-  const keysWritten = await Promise.all(Object.entries(recordBatchesToWrite).map(([pathPrefix, eventBatch]) => {
+  const keysWritten = await mapWithConcurrency([...recordBatchesToWrite.entries()], maxConcurrentS3Writes, ([pathPrefix, eventBatch]) => {
     // Data is partitioned by app, stage, type and day, in format YYYY-MM-DD.
     // The filename contains an ISO date to aid discovery, and a uuid to ensure uniqueness.
     const now = new Date();
@@ -100,7 +165,7 @@ export const putEventsIntoS3Bucket = async (
     return (
       s3.putObject(params).then((_) => telemetryBucketKey)
     );
-  }))
+  });
 
   return keysWritten;
 };
@@ -146,9 +211,53 @@ export const augmentWithId = (bucketKey: string) => (event: IUserTelemetryEvent)
 
 const oneMegabyteInBytes = 1024 * 1024;
 const fiveMegabytesInBytes = 5 * oneMegabyteInBytes;
-export const putEventsToKinesisStream = async (events: IUserTelemetryEventWithId[], options?: { shouldThrowOnError?: boolean, shouldScaleOnDemand?: boolean }) => {
+const maxRecordsPerPutRecordsRequest = 500;
+const defaultMaxPutRecordsAttempts = 4;
+const defaultRetryBaseDelayMillis = 100;
+
+const recordSizeInBytes = (record: PutRecordsRequestEntry) =>
+  (record.Data?.byteLength ?? 0) + Buffer.byteLength(record.PartitionKey ?? "");
+
+const putRecordsWithRetry = async (
+  records: PutRecordsRequestEntry[],
+  maxAttempts: number,
+  retryBaseDelayMillis: number
+) => {
+  let pendingRecords = records;
+  for (let attempt = 1; ; attempt++) {
+    const putRecordsResult = await kinesis.putRecords({
+      Records: pendingRecords,
+      StreamName: telemetryStreamName,
+    });
+
+    const resultEntries = putRecordsResult.Records ?? [];
+    const failedEntries = resultEntries.filter((_) => !!_.ErrorCode);
+    if (failedEntries.length === 0) {
+      return;
+    }
+
+    console.error(`Failed to write ${failedEntries.length} of ${pendingRecords.length} records to Kinesis (attempt ${attempt} of ${maxAttempts})`, failedEntries);
+    if (attempt >= maxAttempts) {
+      throw new Error(`Failed to write ${failedEntries.length} records to Kinesis after ${maxAttempts} attempts.`);
+    }
+
+    // Result entries are in the same order as the request, so only retry the ones that failed
+    pendingRecords = pendingRecords.filter((_, index) => !!resultEntries[index]?.ErrorCode);
+    await new Promise((resolve) => setTimeout(resolve, retryBaseDelayMillis * 2 ** (attempt - 1)));
+  }
+};
+
+export const putEventsToKinesisStream = async (
+  events: IUserTelemetryEventWithId[],
+  options?: { shouldScaleOnDemand?: boolean, maxAttempts?: number, retryBaseDelayMillis?: number }
+) => {
   const mbPerSecondLimit = options?.shouldScaleOnDemand ? await commenceScaleKinesisShardCount("double") : 1;
-  const chunkedRecords: PutRecordsRequestEntry[][] = events.reduce((acc, event) => {
+
+  const chunkedRecords: PutRecordsRequestEntry[][] = [];
+  let currentChunk: PutRecordsRequestEntry[] = [];
+  let currentChunkSizeInBytes = 0;
+
+  for (const event of events) {
     const dataString = JSON.stringify({
       "@timestamp": event.eventTime,
       ...event,
@@ -160,32 +269,36 @@ export const putEventsToKinesisStream = async (events: IUserTelemetryEventWithId
       // Ordering doesn't matter
       PartitionKey: uuidv4(),
     };
-    const currentChunk = acc[acc.length - 1];
-    if(!currentChunk){
-      return [[record]]
+    const sizeInBytes = recordSizeInBytes(record);
+
+    if (sizeInBytes > oneMegabyteInBytes) {
+      // Kinesis would reject the whole request, so skip it rather than block the remaining events.
+      console.error(`Skipping event ${event.id} as it is ${sizeInBytes} bytes, which exceeds the Kinesis record limit of ${oneMegabyteInBytes} bytes`);
+      continue;
     }
-    else if(currentChunk.length < 500 && Buffer.byteLength(JSON.stringify(currentChunk) + JSON.stringify(record)) < fiveMegabytesInBytes){
-      return [...acc.slice(0, -1), [...currentChunk, record]];
+
+    if (
+      currentChunk.length >= maxRecordsPerPutRecordsRequest ||
+      currentChunkSizeInBytes + sizeInBytes > fiveMegabytesInBytes
+    ) {
+      chunkedRecords.push(currentChunk);
+      currentChunk = [];
+      currentChunkSizeInBytes = 0;
     }
-    else {
-      return [...acc, [record]];
-    }
-  }, [] as PutRecordsRequestEntry[][]);
+    currentChunk.push(record);
+    currentChunkSizeInBytes += sizeInBytes;
+  }
+  if (currentChunk.length > 0) {
+    chunkedRecords.push(currentChunk);
+  }
 
   for (const Records of chunkedRecords) {
     const chunkStartTime = new Date().getTime();
-    const putRecordsResult = await kinesis.putRecords({
+    await putRecordsWithRetry(
       Records,
-      StreamName: telemetryStreamName,
-    });
-
-    const recordsWithErrors = putRecordsResult.Records?.filter(_ => !!_.ErrorCode);
-    if(recordsWithErrors && recordsWithErrors.length > 0) {
-      console.error("Failed to write some records to Kinesis", recordsWithErrors)
-      if(options?.shouldThrowOnError){
-        throw new Error(`Failed to write ${recordsWithErrors.length} records to Kinesis. Terminating.`)
-      }
-    }
+      options?.maxAttempts ?? defaultMaxPutRecordsAttempts,
+      options?.retryBaseDelayMillis ?? defaultRetryBaseDelayMillis
+    );
 
     console.log(`Written ${Records.length} of ${events.length} events to Kinesis`);
 

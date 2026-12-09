@@ -1,14 +1,33 @@
 import express from "express";
 import { Request, Response } from "express";
 
-import { putEventsIntoS3Bucket, parseEventJson, determineStageFromHostname } from "../lib/util";
-import {authenticated, authenticatePandaUser} from "../lib/authentication";
+import { putEventsIntoS3Bucket, parseEventJson, determineStageFromHostname, validateEventApiLimits } from "../lib/util";
+import {AuthenticatedCaller, authenticated, authenticatePandaUser} from "../lib/authentication";
 import { applyErrorResponse, applyOkResponse } from "./util";
 import type { AppConfig } from "./index";
 import {User} from "@guardian/pan-domain-node";
 import {IUserTelemetryEvent} from "../../../definitions/IUserTelemetryEvent";
 import * as url from "url";
 import {app as lambdaApp, stage as lambdaStage} from "../lib/constants"
+
+export const hmacServiceSubmitter = "hmac-authenticated-service";
+
+/**
+ * Records the authenticated submitter on each event, so callers cannot attribute events to someone else.
+ * HMAC-authenticated services are trusted to set `email` on behalf of their users.
+ */
+export const attributeEventToCaller = (caller: AuthenticatedCaller) => (event: IUserTelemetryEvent): IUserTelemetryEvent => {
+  const tags = { ...event.tags };
+  if (caller.kind === "user") {
+    tags.submittedBy = caller.email;
+    if ("email" in tags) {
+      tags.email = caller.email;
+    }
+  } else {
+    tags.submittedBy = hmacServiceSubmitter;
+  }
+  return { ...event, tags };
+};
 
 export const createApp = (initConfig: AppConfig): express.Application => {
   const app = express();
@@ -41,7 +60,7 @@ export const createApp = (initConfig: AppConfig): express.Application => {
         initConfig.pandaHmacAuthentication,
         req,
         res,
-        async () => {
+        async (caller) => {
           if (!req.body) {
             applyErrorResponse(res, 401, "Missing request body");
             return;
@@ -59,7 +78,15 @@ export const createApp = (initConfig: AppConfig): express.Application => {
             return;
           }
 
-          const fileKey = await putEventsIntoS3Bucket(maybeEventData.value);
+          const limitErrors = validateEventApiLimits(maybeEventData.value);
+          if (limitErrors.length > 0) {
+            applyErrorResponse(res, 400, "Incorrect event format", limitErrors);
+            return;
+          }
+
+          const attributedEvents = maybeEventData.value.map(attributeEventToCaller(caller));
+
+          const fileKey = await putEventsIntoS3Bucket(attributedEvents);
           console.log(
             `Added ${maybeEventData.value.length} telemetry event(s) to S3 at key ${fileKey}`
           );

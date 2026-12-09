@@ -30,6 +30,7 @@ export const handler = async (
     };
   }
 
+  // Throws if any records still fail after retrying, so the asynchronous S3 invocation is retried rather than acknowledged
   await putEventsToKinesisStream(maybeEvents.value.map(augmentWithId(Key)));
 
   const message = `Written ${maybeEvents.value.length} events to Kinesis`;

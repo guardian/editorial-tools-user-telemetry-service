@@ -1075,7 +1075,7 @@ def sort_filter_rules(json_obj):
           "Fn::Join": [
             "",
             [
-              "{"StartAt":"ReDriveFromS3StepFunctionLambdaCall","States":{"ReDriveFromS3StepFunctionLambdaCall":{"Next":"ReDriveFromS3StepFunctionIsDoneChoice","Retry":[{"ErrorEquals":["Lambda.ClientExecutionTimeoutException","Lambda.ServiceException","Lambda.AWSLambdaException","Lambda.SdkClientException"],"IntervalSeconds":2,"MaxAttempts":6,"BackoffRate":2}],"Type":"Task","Resource":"arn:",
+              "{"StartAt":"ReDriveFromS3StepFunctionLambdaCall","States":{"ReDriveFromS3StepFunctionLambdaCall":{"Next":"ReDriveFromS3StepFunctionIsDoneChoice","Retry":[{"ErrorEquals":["Lambda.ClientExecutionTimeoutException","Lambda.ServiceException","Lambda.AWSLambdaException","Lambda.SdkClientException"],"IntervalSeconds":2,"MaxAttempts":6,"BackoffRate":2},{"ErrorEquals":["States.ALL"],"IntervalSeconds":30,"MaxAttempts":2,"BackoffRate":2}],"Catch":[{"ErrorEquals":["States.ALL"],"Next":"ReDriveFromS3StepFunctionFailed"}],"Type":"Task","Resource":"arn:",
               {
                 "Ref": "AWS::Partition",
               },
@@ -1086,7 +1086,7 @@ def sort_filter_rules(json_obj):
                   "Arn",
                 ],
               },
-              "","Payload.$":"$"}},"ReDriveFromS3StepFunctionIsDoneChoice":{"Type":"Choice","Choices":[{"Variable":"$.Payload","IsNull":false,"Next":"ReDriveFromS3StepFunctionLambdaCall"}],"Default":"ReDriveFromS3StepFunctionIsDone"},"ReDriveFromS3StepFunctionIsDone":{"Type":"Pass","End":true}}}",
+              "","Payload.$":"$"}},"ReDriveFromS3StepFunctionIsDoneChoice":{"Type":"Choice","Choices":[{"Variable":"$.Payload","IsNull":false,"Next":"ReDriveFromS3StepFunctionLambdaCall"}],"Default":"ReDriveFromS3StepFunctionIsDone"},"ReDriveFromS3StepFunctionIsDone":{"Type":"Pass","End":true},"ReDriveFromS3StepFunctionFailed":{"Type":"Fail","Error":"ReDriveFromS3Failed","Cause":"The re-drive lambda failed repeatedly; check its logs, then restart from the last logged marker"}}}",
             ],
           ],
         },
