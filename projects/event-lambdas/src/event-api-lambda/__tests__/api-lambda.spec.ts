@@ -330,7 +330,7 @@ describe("Event API lambda", () => {
       // We expect the file to contain our request as NDJSON, attributed to the authenticated user
       const expectedFileContents = `${JSON.stringify({
         ...request[0],
-        tags: { submittedBy: fakePerson.email },
+        tags: { email: fakePerson.email, submittedBy: fakePerson.email },
       })}\n`;
       expect(actualFileContents).toBe(expectedFileContents);
     });
@@ -374,6 +374,38 @@ describe("Event API lambda", () => {
         expect(res.status).toBe(201);
         expect(writtenEvents()).toEqual([
           { ...validEvent, tags: { email: fakePerson.email, submittedBy: fakePerson.email, other: "kept" } },
+        ]);
+      });
+
+      it("should add the verified email to cookie-authenticated events that have no email tag", async () => {
+        const res = await chai.request(testApp).post("/event").set("Cookie", "some_value").send([validEvent]);
+
+        expect(res.status).toBe(201);
+        expect(writtenEvents()).toEqual([
+          { ...validEvent, tags: { email: fakePerson.email, submittedBy: fakePerson.email } },
+        ]);
+      });
+
+      it("should strip case and punctuation variants of identity tags from cookie-authenticated events", async () => {
+        const res = await chai
+          .request(testApp)
+          .post("/event")
+          .set("Cookie", "some_value")
+          .send([{ ...validEvent, tags: { Email: "victim@guardian.com", userEmail: "victim@guardian.com", "Submitted-By": "victim", other: "kept" } }]);
+
+        expect(res.status).toBe(201);
+        expect(writtenEvents()).toEqual([
+          { ...validEvent, tags: { email: fakePerson.email, submittedBy: fakePerson.email, other: "kept" } },
+        ]);
+      });
+
+      it("should bind cookie-authenticated GUARDIAN_TOOL_ACCESSED events to the verified user", async () => {
+        const toolAccessEvent = { ...validEvent, app: "user-telemetry", type: "GUARDIAN_TOOL_ACCESSED", tags: { app: "composer", path: "/content", USER_EMAIL: "victim@guardian.com" } };
+        const res = await chai.request(testApp).post("/event").set("Cookie", "some_value").send([toolAccessEvent]);
+
+        expect(res.status).toBe(201);
+        expect(writtenEvents()).toEqual([
+          { ...toolAccessEvent, tags: { app: "composer", path: "/content", email: fakePerson.email, submittedBy: fakePerson.email } },
         ]);
       });
 

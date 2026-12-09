@@ -12,21 +12,23 @@ import {app as lambdaApp, stage as lambdaStage} from "../lib/constants"
 
 export const hmacServiceSubmitter = "hmac-authenticated-service";
 
+const identityTagKeys = new Set(["email", "useremail", "submittedby"]);
+const isIdentityTagKey = (key: string) => identityTagKeys.has(key.toLowerCase().replace(/[^a-z]/g, ""));
+
 /**
  * Records the authenticated submitter on each event, so callers cannot attribute events to someone else.
- * HMAC-authenticated services are trusted to set `email` on behalf of their users.
+ * For cookie-authenticated users, any identity-like tags (e.g. `Email`, `user_email`, `submittedBy`) are
+ * removed and `email` is always set to the verified user, so every event (including GUARDIAN_TOOL_ACCESSED)
+ * is bound to the caller. HMAC-authenticated services are trusted to set `email` on behalf of their users.
  */
 export const attributeEventToCaller = (caller: AuthenticatedCaller) => (event: IUserTelemetryEvent): IUserTelemetryEvent => {
-  const tags = { ...event.tags };
   if (caller.kind === "user") {
-    tags.submittedBy = caller.email;
-    if ("email" in tags) {
-      tags.email = caller.email;
-    }
-  } else {
-    tags.submittedBy = hmacServiceSubmitter;
+    const tags = Object.fromEntries(
+      Object.entries(event.tags ?? {}).filter(([key]) => !isIdentityTagKey(key))
+    );
+    return { ...event, tags: { ...tags, email: caller.email, submittedBy: caller.email } };
   }
-  return { ...event, tags };
+  return { ...event, tags: { ...event.tags, submittedBy: hmacServiceSubmitter } };
 };
 
 export const createApp = (initConfig: AppConfig): express.Application => {

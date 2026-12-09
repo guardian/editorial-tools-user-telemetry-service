@@ -70,7 +70,13 @@ await telemetryService.flushEvents();
 
 The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
 authenticated with a pan-domain cookie, or `hmac-authenticated-service` for HMAC requests. For cookie
-requests, any `tags.email` is also overwritten with the verified email.
+requests, `tags.email` is always set to the verified email (whether or not it was supplied), and any other
+identity-like tags (keys such as `Email`, `userEmail`, `user_email` or `submitted-by`, compared
+case-insensitively and ignoring non-letters) are removed. This applies to every event type, including
+`GUARDIAN_TOOL_ACCESSED`, so tool-access events submitted via `POST /event` are always bound to the caller.
+
+Consumers of the data (e.g. ELK dashboards) should use `_tags.submittedBy` to distinguish events recorded by
+the tracking pixel (which has no `submittedBy`) from events submitted via `POST /event`.
 
 ### Tracking Pixel
 
