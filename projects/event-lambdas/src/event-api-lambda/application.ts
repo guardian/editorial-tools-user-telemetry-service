@@ -83,7 +83,7 @@ export const createApp = (initConfig: AppConfig): express.Application => {
 
           const limitErrors = validateEventApiLimits(maybeEventData.value);
           if (limitErrors.length > 0) {
-            applyErrorResponse(res, 400, "Incorrect event format", limitErrors);
+            applyErrorResponse(res, 400, "Event API limits exceeded", limitErrors);
             return;
           }
 
