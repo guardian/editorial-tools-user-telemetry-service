@@ -79,7 +79,7 @@ export const handler = async (
 
     const events = eventsArrays.flat();
 
-    await putEventsToKinesisStream(events, {shouldThrowOnError: true, shouldScaleOnDemand: true });
+    await putEventsToKinesisStream(events, { shouldScaleOnDemand: true });
 
     if(!pageOfFilesResponse.IsTruncated) {
       console.log("No more files to process.")

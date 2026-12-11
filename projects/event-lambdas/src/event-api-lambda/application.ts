@@ -1,14 +1,36 @@
 import express from "express";
 import { Request, Response } from "express";
 
-import { putEventsIntoS3Bucket, parseEventJson, determineStageFromHostname } from "../lib/util";
-import {authenticated, authenticatePandaUser} from "../lib/authentication";
+import { putEventsIntoS3Bucket, parseEventJson, determineStageFromHostname, validateEventApiLimits } from "../lib/util";
+import {AuthenticatedCaller, authenticated, authenticatePandaUser} from "../lib/authentication";
 import { applyErrorResponse, applyOkResponse } from "./util";
 import type { AppConfig } from "./index";
 import {User} from "@guardian/pan-domain-node";
 import {IUserTelemetryEvent} from "../../../definitions/IUserTelemetryEvent";
 import * as url from "url";
 import {app as lambdaApp, stage as lambdaStage} from "../lib/constants"
+
+export const hmacServiceSubmitter = "hmac-authenticated-service";
+
+const identityTagKeys = new Set(["email", "useremail", "submittedby"]);
+const isIdentityTagKey = (key: string) => identityTagKeys.has(key.toLowerCase().replace(/[^a-z]/g, ""));
+
+/**
+ * Records the authenticated submitter on each event, so callers cannot attribute events to someone else.
+ * For cookie-authenticated users, any identity-like tags (e.g. `Email`, `user_email`, `submittedBy`) are
+ * removed and `email` is always set to the verified user, so every event (including GUARDIAN_TOOL_ACCESSED)
+ * is bound to the caller. HMAC-authenticated services are trusted to set `email` on behalf of their users.
+ */
+export const attributeEventToCaller = (caller: AuthenticatedCaller) => (event: IUserTelemetryEvent): IUserTelemetryEvent => {
+  if (caller.kind === "user") {
+    const tags = Object.fromEntries(
+      Object.entries(event.tags ?? {}).filter(([key]) => !isIdentityTagKey(key))
+    );
+    return { ...event, tags: { ...tags, email: caller.email, submittedBy: caller.email } };
+  }
+  const submittedBy = caller.serviceName ? `service:${caller.serviceName}` : hmacServiceSubmitter;
+  return { ...event, tags: { ...event.tags, submittedBy } };
+};
 
 export const createApp = (initConfig: AppConfig): express.Application => {
   const app = express();
@@ -41,7 +63,7 @@ export const createApp = (initConfig: AppConfig): express.Application => {
         initConfig.pandaHmacAuthentication,
         req,
         res,
-        async () => {
+        async (caller) => {
           if (!req.body) {
             applyErrorResponse(res, 401, "Missing request body");
             return;
@@ -59,7 +81,22 @@ export const createApp = (initConfig: AppConfig): express.Application => {
             return;
           }
 
-          const fileKey = await putEventsIntoS3Bucket(maybeEventData.value);
+          const limitErrors = validateEventApiLimits(maybeEventData.value);
+          if (limitErrors.length > 0) {
+            applyErrorResponse(res, 400, "Event API limits exceeded", limitErrors);
+            return;
+          }
+
+          const attributedEvents = maybeEventData.value.map(attributeEventToCaller(caller));
+
+          const fileKey = await putEventsIntoS3Bucket(attributedEvents);
+          console.log(JSON.stringify({
+            kind: "event-api-request",
+            callerKind: caller.kind,
+            eventCount: attributedEvents.length,
+            partitionCount: fileKey.length,
+            s3Writes: fileKey.length,
+          }));
           console.log(
             `Added ${maybeEventData.value.length} telemetry event(s) to S3 at key ${fileKey}`
           );

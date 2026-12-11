@@ -26,6 +26,12 @@ describe("panda-hmac", () => {
       );
       expect(verified).toBe(true);
     });
+    it("verifies a token that also signs the service name", async () => {
+      const token = "HMAC Y4enoLm0JHAnuIgD4y/9QkSsS/NrYw4TQrS6pslU8+g=";
+      expect(await pandaHmac.verify(constantDate, requestPath, token, "composer")).toBe(true);
+      expect(await pandaHmac.verify(constantDate, requestPath, token, "workflow")).toBe(false);
+      expect(await pandaHmac.verify(constantDate, requestPath, token)).toBe(false);
+    });
     it("fails to verify an invalid token", async () => {
       const requestPath = "/example/path";
 

@@ -5,10 +5,11 @@ function isHMACValid(
   hmacSecretKey: string,
   date: string,
   path: string,
-  requestToken: string
+  requestToken: string,
+  serviceName?: string
 ) {
   const hmac = createHmac("sha256", hmacSecretKey);
-  const content = date + "\n" + path;
+  const content = date + "\n" + path + (serviceName === undefined ? "" : "\n" + serviceName);
   hmac.update(content, "utf8");
 
   const expectedToken = "HMAC " + hmac.digest("base64");
@@ -39,7 +40,11 @@ export class PandaHmacAuthentication {
     this.hmacAllowedDateOffsetInMillis = hmacAllowedDateOffsetInMillis;
     this.getHmacSecretKeys = getHmacSecretKeys;
 }
-  async verify(requestDate: string, path: string, requestToken: string): Promise<boolean> {
+  /**
+   * @param serviceName If given, the token must have been signed over `date\npath\nserviceName`,
+   * binding the service name to the request. Otherwise the legacy `date\npath` format is expected.
+   */
+  async verify(requestDate: string, path: string, requestToken: string, serviceName?: string): Promise<boolean> {
     const hmacSecrets = await this.getHmacSecretKeys();
     if (hmacSecrets.length === 0) {
       console.log("Error: no HMAC secret keys available for verification");
@@ -50,7 +55,7 @@ export class PandaHmacAuthentication {
         // Is the date in the header within the allowable range?
         isDateValid(this.hmacAllowedDateOffsetInMillis, requestDate) &&
         // Check the HMAC head
-        isHMACValid(secretKey, requestDate, path, requestToken)
+        isHMACValid(secretKey, requestDate, path, requestToken, serviceName)
     );
   }
 }

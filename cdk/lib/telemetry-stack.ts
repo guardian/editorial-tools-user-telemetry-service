@@ -12,6 +12,11 @@ import {
 } from 'aws-cdk-lib/aws-apigateway';
 import { Certificate } from 'aws-cdk-lib/aws-certificatemanager';
 import {
+	Alarm,
+	ComparisonOperator,
+	TreatMissingData,
+} from 'aws-cdk-lib/aws-cloudwatch';
+import {
 	ArnPrincipal,
 	Effect,
 	PolicyDocument,
@@ -26,13 +31,18 @@ import {
 	LoggingFormat,
 	Runtime,
 } from 'aws-cdk-lib/aws-lambda';
+import { SqsDestination } from 'aws-cdk-lib/aws-lambda-destinations';
+import { FilterPattern, LogGroup, MetricFilter } from 'aws-cdk-lib/aws-logs';
 import { Bucket, EventType } from 'aws-cdk-lib/aws-s3';
 import { LambdaDestination } from 'aws-cdk-lib/aws-s3-notifications';
 import { Secret } from 'aws-cdk-lib/aws-secretsmanager';
+import { Queue, QueueEncryption } from 'aws-cdk-lib/aws-sqs';
 import {
 	Choice,
 	Condition,
 	DefinitionBody,
+	Errors,
+	Fail,
 	Pass,
 	StateMachine,
 } from 'aws-cdk-lib/aws-stepfunctions';
@@ -179,6 +189,38 @@ export class TelemetryStack extends GuStack {
 
 		const telemetryAPIFunction = createTelemetryAPIFunction();
 
+		new Alarm(this, 'EventApiLambdaThrottlesAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} is being throttled, so telemetry from some tools is being rejected`,
+			metric: telemetryAPIFunction.metricThrottles({
+				period: Duration.minutes(5),
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventApiLambdaErrorsAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} is failing requests`,
+			metric: telemetryAPIFunction.metricErrors({
+				period: Duration.minutes(5),
+			}),
+			threshold: 5,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventApiLambdaDurationAlarm', {
+			alarmDescription: `${telemetryAPIFunction.functionName} p99 duration is close to its timeout`,
+			metric: telemetryAPIFunction.metricDuration({
+				period: Duration.minutes(5),
+				statistic: 'p99',
+			}),
+			threshold: Duration.seconds(8).toMilliseconds(),
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+
 		const s3PutTelemetryBackendPolicyStatement = new PolicyStatement({
 			effect: Effect.ALLOW,
 			actions: ['s3:PutObject'],
@@ -242,6 +284,82 @@ export class TelemetryStack extends GuStack {
 
 		const telemetryS3Function = createTelemetryS3Function();
 
+		// Notifications that still fail after Lambda's async retries are kept here rather than dropped.
+		// To re-process, re-drive the S3 keys in the messages (e.g. via the re-drive step function).
+		const telemetryS3FunctionFailureQueue = new Queue(
+			this,
+			'EventS3LambdaFailureQueue',
+			{
+				queueName: `event-s3-lambda-failures-${this.stage}`,
+				retentionPeriod: Duration.days(14),
+				encryption: QueueEncryption.SQS_MANAGED,
+				enforceSSL: true,
+			},
+		);
+		telemetryS3Function.configureAsyncInvoke({
+			onFailure: new SqsDestination(telemetryS3FunctionFailureQueue),
+			retryAttempts: 2,
+			maxEventAge: Duration.hours(6),
+		});
+
+		new Alarm(this, 'EventS3LambdaFailureQueueAlarm', {
+			alarmDescription:
+				'S3 notifications failed to be forwarded to Kinesis and are waiting in the failure queue',
+			metric:
+				telemetryS3FunctionFailureQueue.metricApproximateNumberOfMessagesVisible(
+					{ period: Duration.minutes(5) },
+				),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventS3LambdaErrorsAlarm', {
+			alarmDescription: `${telemetryS3Function.functionName} is failing to forward events to Kinesis`,
+			metric: telemetryS3Function.metricErrors({
+				period: Duration.minutes(5),
+			}),
+			threshold: 5,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_OR_EQUAL_TO_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'EventS3LambdaAsyncEventsDroppedAlarm', {
+			alarmDescription: `${telemetryS3Function.functionName} dropped S3 notifications`,
+			metric: telemetryS3Function.metric('AsyncEventsDropped', {
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'KinesisPutRecordsFailedRecordsAlarm', {
+			alarmDescription:
+				'Records are failing to be written to the telemetry Kinesis stream',
+			metric: kinesisStream.metric('PutRecords.FailedRecords', {
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+		new Alarm(this, 'KinesisWriteThroughputExceededAlarm', {
+			alarmDescription:
+				'Writes to the telemetry Kinesis stream are being throttled',
+			metric: kinesisStream.metricWriteProvisionedThroughputExceeded({
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 3,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+
 		const telemetryS3FunctionS3PolicyStatement = new PolicyStatement({
 			effect: Effect.ALLOW,
 			actions: ['s3:GetObject'],
@@ -279,6 +397,12 @@ export class TelemetryStack extends GuStack {
 			}),
 			defaultMethodOptions: {
 				apiKeyRequired: false,
+			},
+			// Stage-wide throttling, so a single caller cannot exhaust the API lambda's reserved
+			// concurrency (25 in PROD) shared by every tool. Tune using the API's Count metric.
+			deployOptions: {
+				throttlingRateLimit: this.stage === 'PROD' ? 100 : 20,
+				throttlingBurstLimit: this.stage === 'PROD' ? 200 : 40,
 			},
 		});
 
@@ -347,15 +471,78 @@ export class TelemetryStack extends GuStack {
 			},
 		);
 
-		new StateMachine(this, 'ReDriveFromS3StepFunction', {
-			stateMachineName: `${this.stack}-${this.stage}-${appName}-redrive-from-s3-step-function`,
-			definitionBody: DefinitionBody.fromChainable(
-				lambdaInvokeStep.next(
-					new Choice(this, 'ReDriveFromS3StepFunctionIsDoneChoice')
-						.when(Condition.isNotNull('$.Payload'), lambdaInvokeStep)
-						.otherwise(new Pass(this, 'ReDriveFromS3StepFunctionIsDone')),
+		lambdaInvokeStep.addRetry({
+			errors: [Errors.ALL],
+			interval: Duration.seconds(30),
+			maxAttempts: 2,
+			backoffRate: 2,
+		});
+		lambdaInvokeStep.addCatch(
+			new Fail(this, 'ReDriveFromS3StepFunctionFailed', {
+				error: 'ReDriveFromS3Failed',
+				cause:
+					'The re-drive lambda failed repeatedly; check its logs, then restart from the last logged marker',
+			}),
+		);
+
+		const reDriveStateMachine = new StateMachine(
+			this,
+			'ReDriveFromS3StepFunction',
+			{
+				stateMachineName: `${this.stack}-${this.stage}-${appName}-redrive-from-s3-step-function`,
+				definitionBody: DefinitionBody.fromChainable(
+					lambdaInvokeStep.next(
+						new Choice(this, 'ReDriveFromS3StepFunctionIsDoneChoice')
+							.when(Condition.isNotNull('$.Payload'), lambdaInvokeStep)
+							.otherwise(new Pass(this, 'ReDriveFromS3StepFunctionIsDone')),
+					),
 				),
-			),
+			},
+		);
+
+		new Alarm(this, 'ReDriveFromS3StepFunctionFailedAlarm', {
+			alarmDescription:
+				'A re-drive from S3 failed; check the re-drive lambda logs and restart from the last logged marker',
+			metric: reDriveStateMachine.metricFailed({
+				period: Duration.minutes(5),
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
+		});
+
+		/**
+		 * Events too large for Kinesis are skipped (they remain in their S3 file) and logged
+		 * with kind "kinesis-record-skipped". Count and alarm on them so they are not silently lost.
+		 */
+		const skippedKinesisRecordsMetricFilter = new MetricFilter(
+			this,
+			'EventS3LambdaSkippedKinesisRecordsMetricFilter',
+			{
+				logGroup: LogGroup.fromLogGroupName(
+					this,
+					'EventS3LambdaLogGroup',
+					`/aws/lambda/${telemetryS3Function.functionName}`,
+				),
+				filterPattern: FilterPattern.literal('"kinesis-record-skipped"'),
+				metricNamespace: `${appName}-${this.stage}`,
+				metricName: 'KinesisRecordsSkipped',
+				metricValue: '1',
+				defaultValue: 0,
+			},
+		);
+		new Alarm(this, 'EventS3LambdaSkippedKinesisRecordsAlarm', {
+			alarmDescription:
+				'Telemetry events too large for Kinesis were skipped and will not reach ELK; they remain in S3 (search the S3 event lambda logs for "kinesis-record-skipped")',
+			metric: skippedKinesisRecordsMetricFilter.metric({
+				period: Duration.minutes(5),
+				statistic: 'Sum',
+			}),
+			threshold: 0,
+			comparisonOperator: ComparisonOperator.GREATER_THAN_THRESHOLD,
+			evaluationPeriods: 1,
+			treatMissingData: TreatMissingData.NOT_BREACHING,
 		});
 
 		/**

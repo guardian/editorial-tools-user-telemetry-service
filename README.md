@@ -59,6 +59,31 @@ If events need to be sent synchronously, the `flushEvents` method can be used.
 await telemetryService.flushEvents();
 ```
 
+#### Limits and attribution
+
+`POST /event` rejects a request with a `400` if it contains:
+- more than 500 events
+- more than 50 distinct `app`/`stage`/`type` combinations
+- an `app`, `stage` or `type` longer than 256 characters
+- an event with more than 50 tags
+- an event larger than 100KB when serialised as JSON
+
+The API is also throttled at the API Gateway stage (100 requests/second with bursts of 200 in PROD) and
+returns `429` when the limit is exceeded. Each request logs a structured `event-api-request` line with its
+event count, partition count and number of S3 writes.
+
+The service records who submitted each event in `tags.submittedBy`. This is the verified email for requests
+authenticated with a pan-domain cookie. For HMAC requests it is `service:<name>` when the client sends an
+`X-Gu-Tools-Service-Name` header that is covered by the HMAC signature (see the client's `hmacAuthentication`
+`serviceName` option), or `hmac-authenticated-service` for legacy signatures without a service name. For cookie
+requests, `tags.email` is always set to the verified email (whether or not it was supplied), and any other
+identity-like tags (keys such as `Email`, `userEmail`, `user_email` or `submitted-by`, compared
+case-insensitively and ignoring non-letters) are removed. This applies to every event type, including
+`GUARDIAN_TOOL_ACCESSED`, so tool-access events submitted via `POST /event` are always bound to the caller.
+
+Consumers of the data (e.g. ELK dashboards) should use `_tags.submittedBy` to distinguish events recorded by
+the tracking pixel (which has no `submittedBy`) from events submitted via `POST /event`.
+
 ### Tracking Pixel
 
 Alternatively, basic visits to a page can be identified using the `/guardian-tool-accessed` endpoint. This can be requested
@@ -121,3 +146,20 @@ Done!
 **You will have 5 days to update machine clients** that use this key, contact
 the [Editorial Systems Development (ESD)](https://github.com/orgs/guardian/teams/esd) team before doing this so that the
 can ensure they new key is rolled out.
+
+### Events that failed to reach Kinesis
+
+If the S3 event lambda (`event-s3-lambda-<STAGE>`) still fails after Lambda's asynchronous retries, the S3
+notification is sent to the `event-s3-lambda-failures-<STAGE>` SQS queue (kept for 14 days) and the
+`EventS3LambdaFailureQueueAlarm` alarm fires. The events themselves remain in the telemetry bucket. To re-process
+them, take the S3 object keys from the queued messages and re-drive them (for example by re-invoking the S3 event
+lambda with the original notification, or by running the re-drive step function starting from a marker just before
+the affected keys), then delete the messages from the queue.
+
+Each event is sent to Kinesis with a deterministic `id`, but retries re-send a whole file, so events that were
+already written may be duplicated unless the ELK pipeline uses `id` as the document ID.
+
+Events larger than the 1MiB Kinesis record limit are skipped rather than blocking the rest of their file. Each one
+is logged as a JSON line with `"kind":"kinesis-record-skipped"` and its `id`, and counted by the
+`EventS3LambdaSkippedKinesisRecordsAlarm` alarm (the re-drive lambda logs the same line). The skipped events remain
+in their original S3 file.
