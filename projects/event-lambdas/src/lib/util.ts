@@ -40,7 +40,10 @@ const isUserTelemetryEventArray = (value: unknown): value is IUserTelemetryEvent
     typeof event === "object" &&
     typeof (event as IUserTelemetryEvent).app === "string" &&
     typeof (event as IUserTelemetryEvent).stage === "string" &&
-    typeof (event as IUserTelemetryEvent).type === "string"
+    typeof (event as IUserTelemetryEvent).type === "string" &&
+    (typeof (event as IUserTelemetryEvent).value === "string" ||
+    typeof (event as IUserTelemetryEvent).value === "number") &&
+    typeof (event as IUserTelemetryEvent).eventTime === "string"
   );
 
 export const parseEventJson = (
